@@ -183,17 +183,30 @@ export async function uploadMediaToCloudinary(
       if (signal) signal.removeEventListener('abort', onAbort);
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          const data = JSON.parse(xhr.responseText);
+          const data = JSON.parse(xhr.responseText) as {
+            secure_url?: unknown;
+            public_id?: unknown;
+            resource_type?: unknown;
+            format?: unknown;
+            width?: unknown;
+            height?: unknown;
+            bytes?: unknown;
+            duration?: unknown;
+          };
+          if (typeof data.secure_url !== 'string' || typeof data.public_id !== 'string') {
+            throw new Error('Cloudinary returned an incomplete upload response.');
+          }
           resolve({
             id: `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
             secureUrl: data.secure_url,
             publicId: data.public_id,
-            resourceType: (data.resource_type || resourceType) as 'image' | 'video',
-            format: data.format || null,
-            width: data.width || null,
-            height: data.height || null,
-            bytes: data.bytes || file.size,
-            duration: data.duration ?? duration ?? null,
+            resourceType:
+              data.resource_type === 'video' ? 'video' : data.resource_type === 'image' ? 'image' : resourceType,
+            format: typeof data.format === 'string' ? data.format : null,
+            width: typeof data.width === 'number' ? data.width : null,
+            height: typeof data.height === 'number' ? data.height : null,
+            bytes: typeof data.bytes === 'number' ? data.bytes : file.size,
+            duration: typeof data.duration === 'number' ? data.duration : duration ?? null,
             caption: caption.trim(),
             ownerUid,
             createdAt: new Date().toISOString(),

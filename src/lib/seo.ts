@@ -66,7 +66,12 @@ function decodeFirestoreDocument<T>(docJson: {
 }
 
 export async function fetchPublicProfileServer(rawHandle: string): Promise<UserProfile | null> {
-  const handle = decodeURIComponent(rawHandle || '').trim().toLowerCase();
+  let handle: string;
+  try {
+    handle = decodeURIComponent(rawHandle || '').trim().toLowerCase();
+  } catch {
+    return null;
+  }
   if (!handle) return null;
 
   try {

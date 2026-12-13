@@ -64,6 +64,7 @@ export default function PublicProfileClient({
   const [viewedProfile, setViewedProfile] = useState<UserProfile | null>(initialProfile);
   const [listings, setListings] = useState<ListingItem[]>(initialListings);
   const [loading, setLoading] = useState(!initialProfile);
+  const [profileLoadError, setProfileLoadError] = useState('');
 
   // Edit modals / inline drawers
   const [editingIntro, setEditingIntro] = useState(false);
@@ -98,6 +99,10 @@ export default function PublicProfileClient({
   useEffect(() => {
     let unsub: (() => void) | undefined;
     let mounted = true;
+    setLoading(true);
+    setProfileLoadError('');
+    setViewedProfile(initialProfile);
+    setListings(initialListings);
 
     async function load() {
       try {
@@ -107,9 +112,20 @@ export default function PublicProfileClient({
           setViewedProfile(fetched);
           const ownerListings = await fetchListingsByOwner(fetched.uid);
           if (mounted) setListings(ownerListings);
-          unsub = subscribeToProfile(fetched.uid, (live) => {
-            if (live) setViewedProfile(live);
-          });
+          unsub = subscribeToProfile(
+            fetched.uid,
+            (live) => {
+              if (live) setViewedProfile(live);
+            },
+            (err) => showToast(formatFirebaseError(err), 'error')
+          );
+        } else {
+          setViewedProfile(null);
+        }
+      } catch (err) {
+        if (mounted) {
+          setProfileLoadError(formatFirebaseError(err));
+          showToast(formatFirebaseError(err), 'error');
         }
       } finally {
         if (mounted) setLoading(false);
@@ -121,7 +137,7 @@ export default function PublicProfileClient({
       mounted = false;
       unsub?.();
     };
-  }, [handle]);
+  }, [handle, initialProfile, initialListings, showToast]);
 
   const isOwnProfile = Boolean(user?.uid && viewedProfile?.uid === user.uid);
   const effectiveProfile = isOwnProfile && myProfile ? myProfile : viewedProfile;
@@ -153,8 +169,10 @@ export default function PublicProfileClient({
   if (!effectiveProfile) {
     return (
       <div className="card stack-sm" style={{ padding: 40, textAlign: 'center' }}>
-        <h1>Profile @{handle} not found</h1>
-        <p className="muted">This handle has not been claimed on Zulora Network yet.</p>
+        <h1>{profileLoadError ? 'Profile could not be loaded' : `Profile @${handle} not found`}</h1>
+        <p className="muted">
+          {profileLoadError || 'This handle has not been claimed on Zulora Network yet.'}
+        </p>
       </div>
     );
   }
@@ -230,14 +248,22 @@ export default function PublicProfileClient({
     const skill = skillDraft.trim();
     if (!skill || !isOwnProfile) return;
     const next = [...new Set([...(effectiveProfile.skills || []), skill])];
-    await saveUserProfile(effectiveProfile.uid, { skills: next });
-    setSkillDraft('');
+    try {
+      await saveUserProfile(effectiveProfile.uid, { skills: next });
+      setSkillDraft('');
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const handleRemoveSkill = async (skill: string) => {
     if (!isOwnProfile) return;
     const next = (effectiveProfile.skills || []).filter((s) => s !== skill);
-    await saveUserProfile(effectiveProfile.uid, { skills: next });
+    try {
+      await saveUserProfile(effectiveProfile.uid, { skills: next });
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const openNewExperience = () => {
@@ -275,21 +301,33 @@ export default function PublicProfileClient({
 
   const handleDeleteExperience = async (id: string) => {
     if (!isOwnProfile) return;
-    await deleteExperienceEntry(effectiveProfile.uid, effectiveProfile.experience || [], id);
-    showToast('Experience entry removed.', 'info');
+    try {
+      await deleteExperienceEntry(effectiveProfile.uid, effectiveProfile.experience || [], id);
+      showToast('Experience entry removed.', 'info');
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const handleAddPortfolioMedia = async (item: CloudinaryMediaItem) => {
     if (!isOwnProfile) return;
     const next = [item, ...(effectiveProfile.portfolioMedia || [])];
-    await saveUserProfile(effectiveProfile.uid, { portfolioMedia: next });
-    showToast('Added media to portfolio showcase!', 'success');
+    try {
+      await saveUserProfile(effectiveProfile.uid, { portfolioMedia: next });
+      showToast('Added media to portfolio showcase!', 'success');
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const handleRemovePortfolioMedia = async (idx: number) => {
     if (!isOwnProfile) return;
     const next = (effectiveProfile.portfolioMedia || []).filter((_, i) => i !== idx);
-    await saveUserProfile(effectiveProfile.uid, { portfolioMedia: next });
+    try {
+      await saveUserProfile(effectiveProfile.uid, { portfolioMedia: next });
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const handleConnect = async () => {

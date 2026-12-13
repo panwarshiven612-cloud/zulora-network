@@ -20,6 +20,7 @@ interface UploadTask {
   status: 'uploading' | 'error';
   error: string;
   controller: AbortController;
+  uploadedItem?: CloudinaryMediaItem;
 }
 
 interface MediaUploaderProps {
@@ -49,7 +50,11 @@ export default function MediaUploader({
   const [tasks, setTasks] = useState<UploadTask[]>([]);
   const [selectedFolder, setSelectedFolder] = useState(folder);
 
-  const runUpload = async (file: File, retryId?: string) => {
+  const runUpload = async (
+    file: File,
+    retryId?: string,
+    uploadedItem?: CloudinaryMediaItem
+  ) => {
     const id = retryId || `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const controller = new AbortController();
 
@@ -59,27 +64,33 @@ export default function MediaUploader({
         file,
         fileName: file.name,
         size: file.size,
-        percent: 0,
+        percent: uploadedItem ? 100 : 0,
         status: 'uploading',
         error: '',
         controller,
+        uploadedItem,
       };
       return retryId ? prev.map((t) => (t.id === retryId ? entry : t)) : [...prev, entry];
     });
 
     try {
-      const result = await uploadMediaToCloudinary(file, {
-        folder: selectedFolder,
-        tags,
-        allowVideo,
-        ownerUid,
-        signal: controller.signal,
-        onProgress: ({ percent }) => {
-          setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, percent } : t)));
-        },
-      });
-      setTasks((prev) => prev.filter((t) => t.id !== id));
+      const result =
+        uploadedItem ||
+        (await uploadMediaToCloudinary(file, {
+          folder: selectedFolder,
+          tags,
+          allowVideo,
+          ownerUid,
+          signal: controller.signal,
+          onProgress: ({ percent }) => {
+            setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, percent } : t)));
+          },
+        }));
+      setTasks((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, percent: 100, uploadedItem: result } : t))
+      );
       await onUploaded(result);
+      setTasks((prev) => prev.filter((t) => t.id !== id));
     } catch (err: unknown) {
       if ((err as { name?: string })?.name === 'AbortError') {
         setTasks((prev) => prev.filter((t) => t.id !== id));
@@ -168,9 +179,9 @@ export default function MediaUploader({
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => runUpload(task.file, task.id)}
+                  onClick={() => runUpload(task.file, task.id, task.uploadedItem)}
                 >
-                  <RotateCcw size={13} /> Retry
+                  <RotateCcw size={13} /> {task.uploadedItem ? 'Retry save' : 'Retry upload'}
                 </button>
                 <button
                   type="button"
@@ -208,27 +219,59 @@ export function OptimizedMediaView({
   if (!item?.secureUrl) return null;
 
   if (item.resourceType === 'video') {
-    const src = getOptimizedCloudinaryUrl(item.secureUrl, { resourceType: 'video', width });
-    const poster = getCloudinaryVideoPoster(item.secureUrl);
-    return (
-      <video
-        src={src}
-        poster={poster || undefined}
-        controls
-        playsInline
-        preload="metadata"
-        style={{ width: '100%', maxHeight: 420, background: '#0f172a' }}
-      />
-    );
+    return <OptimizedVideoView item={item} width={width} />;
   }
 
+  return <OptimizedImageView item={item} alt={alt} width={width} />;
+}
+
+function OptimizedVideoView({
+  item,
+  width,
+}: {
+  item: CloudinaryMediaItem;
+  width: number;
+}) {
+  const src = getOptimizedCloudinaryUrl(item.secureUrl, { resourceType: 'video', width });
+  const poster = getCloudinaryVideoPoster(item.secureUrl);
+  const [failedSrc, setFailedSrc] = useState('');
+  if (failedSrc === src) {
+    return <p role="status">This video could not be loaded.</p>;
+  }
+  return (
+    <video
+      src={src}
+      poster={poster || undefined}
+      controls
+      playsInline
+      preload="metadata"
+      onError={() => setFailedSrc(src)}
+      style={{ width: '100%', maxHeight: 420, background: '#0f172a' }}
+    />
+  );
+}
+
+function OptimizedImageView({
+  item,
+  alt,
+  width,
+}: {
+  item: CloudinaryMediaItem;
+  alt: string;
+  width: number;
+}) {
   const src = getOptimizedCloudinaryUrl(item.secureUrl, { width });
+  const [failedSrc, setFailedSrc] = useState('');
+  if (failedSrc === src) {
+    return <p role="status">{alt} could not be loaded.</p>;
+  }
   return (
     <img
       src={src}
       alt={item.caption || alt}
       loading="lazy"
       decoding="async"
+      onError={() => setFailedSrc(src)}
     />
   );
 }

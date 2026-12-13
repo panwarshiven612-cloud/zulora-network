@@ -30,8 +30,10 @@ export default function ListingsPage() {
   const [modalOpen, setModalOpen] = useState(false);
 
   useEffect(() => {
-    return subscribeToListings(setListings);
-  }, []);
+    return subscribeToListings(setListings, (err) =>
+      showToast(formatFirebaseError(err), 'error')
+    );
+  }, [showToast]);
 
   const searchQ = (localSearch || globalSearch).trim().toLowerCase();
 

@@ -44,7 +44,7 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow read: if resource.data.isPublic == true || (isSignedIn() && request.auth.uid == uid) || isSignedIn();
+      allow read: if resource.data.isPublic == true || (isSignedIn() && request.auth.uid == uid);
       allow create, update: if isSignedIn() && request.auth.uid == uid;
     }
 
@@ -109,9 +109,10 @@ service cloud.firestore {
 
 1. Push this repository to GitHub (`panwarshiven612-cloud/zulora-network`, branch `main`).
 2. Open [Vercel](https://vercel.com/new) and import `panwarshiven612-cloud/zulora-network`.
-3. Optionally set `NEXT_PUBLIC_SITE_URL` to your production URL (e.g. `https://zulora-network.vercel.app`) in **Project Settings → Environment Variables**.
-4. Click **Deploy**.
-5. Copy your deployed Vercel domain and add it to **Firebase Console → Authentication → Settings → Authorized domains** so Google Sign-In works in production.
+3. Confirm **Framework Preset** is **Next.js**. In **Project Settings → Build and Deployment**, clear any manually forced Output Directory such as `out`; let the Next.js preset manage its output.
+4. Set `NEXT_PUBLIC_SITE_URL` to your production URL in **Project Settings → Environment Variables** and add the Firebase and Cloudinary values from `.env.local.example`.
+5. Click **Deploy**.
+6. Copy your deployed Vercel domain and add it to **Firebase Console → Authentication → Settings → Authorized domains** so Google Sign-In works in production.
 
 ---
 

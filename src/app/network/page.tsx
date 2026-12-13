@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Check, MessageSquare, Search, UserPlus, Users, X } from 'lucide-react';
@@ -16,7 +16,7 @@ import {
   sendConnectionRequest,
   toggleFollowUser,
 } from '@/lib/firebase';
-import type { UserProfile } from '@/types/zulora';
+import type { ConnectionRecord, UserProfile } from '@/types/zulora';
 
 type NetworkTab = 'discover' | 'invitations' | 'connections' | 'followers' | 'following';
 
@@ -31,8 +31,10 @@ export default function NetworkPage() {
   const [profileMap, setProfileMap] = useState<Record<string, UserProfile>>({});
 
   useEffect(() => {
-    listPublicProfiles(100).then(setDirectory).catch(() => null);
-  }, []);
+    listPublicProfiles(100)
+      .then(setDirectory)
+      .catch((err) => showToast(formatFirebaseError(err), 'error'));
+  }, [showToast]);
 
   // Hydrate profiles referenced in connections & follows
   useEffect(() => {
@@ -46,13 +48,13 @@ export default function NetworkPage() {
     if (missing.length > 0) {
       fetchProfilesByUids(missing).then((res) =>
         setProfileMap((prev) => ({ ...prev, ...res }))
-      );
+      ).catch((err) => showToast(formatFirebaseError(err), 'error'));
     }
-  }, [user?.uid, connections.all, follows.following, follows.followers, profileMap]);
+  }, [user?.uid, connections.all, follows.following, follows.followers, profileMap, showToast]);
 
   const combinedQuery = (localSearch || globalSearch).trim().toLowerCase();
 
-  const matchProfile = (p?: UserProfile) => {
+  const matchProfile = useCallback((p?: UserProfile) => {
     if (!p) return false;
     if (!combinedQuery) return true;
     const hay = [p.displayName, p.handle, p.headline, p.location, p.category, ...(p.skills || [])]
@@ -60,7 +62,7 @@ export default function NetworkPage() {
       .join(' ')
       .toLowerCase();
     return hay.includes(combinedQuery);
-  };
+  }, [combinedQuery]);
 
   const connectedUidSet = useMemo(() => {
     const s = new Set<string>();
@@ -82,7 +84,7 @@ export default function NetworkPage() {
       directory
         .filter((p) => p.uid !== user?.uid && !connectedUidSet.has(p.uid))
         .filter(matchProfile),
-    [directory, user?.uid, connectedUidSet, combinedQuery]
+    [directory, user?.uid, connectedUidSet, matchProfile]
   );
 
   const connectedProfiles = useMemo(
@@ -91,7 +93,7 @@ export default function NetworkPage() {
         .map((id) => profileMap[id] || directory.find((d) => d.uid === id))
         .filter((p): p is UserProfile => Boolean(p))
         .filter(matchProfile),
-    [connectedUidSet, profileMap, directory, combinedQuery]
+    [connectedUidSet, profileMap, directory, matchProfile]
   );
 
   const followerProfiles = useMemo(
@@ -100,7 +102,7 @@ export default function NetworkPage() {
         .map((f) => profileMap[f.followerUid] || directory.find((d) => d.uid === f.followerUid))
         .filter((p): p is UserProfile => Boolean(p))
         .filter(matchProfile),
-    [follows.followers, profileMap, directory, combinedQuery]
+    [follows.followers, profileMap, directory, matchProfile]
   );
 
   const followingProfiles = useMemo(
@@ -109,7 +111,7 @@ export default function NetworkPage() {
         .map((f) => profileMap[f.targetUid] || directory.find((d) => d.uid === f.targetUid))
         .filter((p): p is UserProfile => Boolean(p))
         .filter(matchProfile),
-    [follows.following, profileMap, directory, combinedQuery]
+    [follows.following, profileMap, directory, matchProfile]
   );
 
   const handleConnect = async (target: UserProfile) => {
@@ -153,6 +155,32 @@ export default function NetworkPage() {
           follows.followingIds.has(target.uid) || follows.followerIds.has(target.uid),
       });
       router.push(`/chat?thread=${encodeURIComponent(thread.id)}`);
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
+  };
+
+  const handleRespondToInvitation = async (
+    invitation: ConnectionRecord,
+    decision: 'accepted' | 'ignored'
+  ) => {
+    if (!profile) return;
+    try {
+      await respondToConnectionRequest(invitation, profile, decision);
+      showToast(
+        decision === 'accepted' ? 'Connection request accepted.' : 'Invitation ignored.',
+        'success'
+      );
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
+  };
+
+  const handleRemoveConnection = async (targetUid: string) => {
+    if (!user) return;
+    try {
+      await removeConnection(user.uid, targetUid);
+      showToast('Connection removed.', 'info');
     } catch (err) {
       showToast(formatFirebaseError(err), 'error');
     }
@@ -209,7 +237,7 @@ export default function NetworkPage() {
             <button
               type="button"
               className="btn btn-outline btn-sm"
-              onClick={() => user && removeConnection(user.uid, person.uid, true)}
+              onClick={() => handleRemoveConnection(person.uid)}
             >
               Connected
             </button>
@@ -340,18 +368,14 @@ export default function NetworkPage() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      onClick={() =>
-                        profile && respondToConnectionRequest(inv, profile, 'accepted')
-                      }
+                      onClick={() => handleRespondToInvitation(inv, 'accepted')}
                     >
                       <Check size={14} /> Accept
                     </button>
                     <button
                       type="button"
                       className="btn btn-outline btn-sm"
-                      onClick={() =>
-                        profile && respondToConnectionRequest(inv, profile, 'ignored')
-                      }
+                      onClick={() => handleRespondToInvitation(inv, 'ignored')}
                     >
                       <X size={14} /> Ignore
                     </button>

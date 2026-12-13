@@ -38,8 +38,10 @@ export default function FeedCard({ post }: { post: FeedPost }) {
 
   useEffect(() => {
     if (!commentsOpen) return undefined;
-    return subscribeToPostComments(post.id, setComments);
-  }, [commentsOpen, post.id]);
+    return subscribeToPostComments(post.id, setComments, (err) =>
+      showToast(formatFirebaseError(err), 'error')
+    );
+  }, [commentsOpen, post.id, showToast]);
 
   const handleLike = async () => {
     if (!profile) {

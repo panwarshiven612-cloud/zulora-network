@@ -73,7 +73,18 @@ export default async function PublicProfilePage({ params }: PageProps) {
       {jsonLd ? (
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(jsonLd).replace(/[<>&\u2028\u2029]/g, (char) => {
+              const escapes: Record<string, string> = {
+                '<': '\\u003c',
+                '>': '\\u003e',
+                '&': '\\u0026',
+                '\u2028': '\\u2028',
+                '\u2029': '\\u2029',
+              };
+              return escapes[char];
+            }),
+          }}
         />
       ) : null}
       <PublicProfileClient

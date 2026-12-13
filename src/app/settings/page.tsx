@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Bell, Check, Copy, Globe, LogOut, Shield, User } from 'lucide-react';
 import ProfileFrameAvatar, { FRAME_MODES } from '@/components/ProfileFrameAvatar';
@@ -21,6 +21,7 @@ export default function SettingsPage() {
   const { user, profile, loginWithGoogle, logout, showToast } = useAuth();
   const [tab, setTab] = useState<SettingsTab>('identity');
   const [saving, setSaving] = useState(false);
+  const handleCheckId = useRef(0);
 
   // Identity state
   const [handle, setHandle] = useState('');
@@ -72,15 +73,23 @@ export default function SettingsPage() {
   const verifyHandle = async (val: string) => {
     const clean = normalizeHandle(val);
     setHandle(clean);
+    setHandleStatus(null);
+    const requestId = ++handleCheckId.current;
     if (!clean) {
-      setHandleStatus(null);
       return;
     }
-    const res = await checkHandleAvailability(clean, profile.uid);
-    setHandleStatus({
-      ok: res.available,
-      msg: res.available ? `@${res.handle} is available!` : res.reason || 'Unavailable',
-    });
+    try {
+      const res = await checkHandleAvailability(clean, profile.uid);
+      if (requestId !== handleCheckId.current) return;
+      setHandleStatus({
+        ok: res.available,
+        msg: res.available ? `@${res.handle} is available!` : res.reason || 'Unavailable',
+      });
+    } catch (err) {
+      if (requestId !== handleCheckId.current) return;
+      setHandleStatus({ ok: false, msg: 'Could not verify handle availability. Please retry.' });
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const handleSaveIdentity = async (e: React.FormEvent) => {
@@ -116,6 +125,7 @@ export default function SettingsPage() {
         'success'
       );
     } catch (err) {
+      setIsPublic(!nextPublic);
       showToast(formatFirebaseError(err), 'error');
     }
   };
@@ -136,10 +146,16 @@ export default function SettingsPage() {
   };
 
   const handleToggleNotif = async (key: keyof typeof DEFAULT_NOTIFICATION_PREFS) => {
+    const previous = notifPrefs;
     const next = { ...notifPrefs, [key]: !notifPrefs[key] };
     setNotifPrefs(next);
-    await saveUserProfile(profile.uid, { notificationPrefs: next });
-    showToast('Notification preferences updated.', 'success');
+    try {
+      await saveUserProfile(profile.uid, { notificationPrefs: next });
+      showToast('Notification preferences updated.', 'success');
+    } catch (err) {
+      setNotifPrefs(previous);
+      showToast(formatFirebaseError(err), 'error');
+    }
   };
 
   const publicUrl =
@@ -337,8 +353,12 @@ export default function SettingsPage() {
               type="button"
               className="btn btn-outline"
               onClick={async () => {
-                await navigator.clipboard.writeText(publicUrl);
-                showToast('Copied public profile URL.', 'success');
+                try {
+                  await navigator.clipboard.writeText(publicUrl);
+                  showToast('Copied public profile URL.', 'success');
+                } catch {
+                  showToast(publicUrl, 'info');
+                }
               }}
             >
               <Copy size={14} /> Copy URL
@@ -441,8 +461,12 @@ export default function SettingsPage() {
               type="button"
               className="btn btn-outline"
               onClick={async () => {
-                await navigator.clipboard.writeText(publicUrl);
-                showToast('Copied public URL.', 'success');
+                try {
+                  await navigator.clipboard.writeText(publicUrl);
+                  showToast('Copied public URL.', 'success');
+                } catch {
+                  showToast(publicUrl, 'info');
+                }
               }}
             >
               <Copy size={14} /> Copy Public Profile URL

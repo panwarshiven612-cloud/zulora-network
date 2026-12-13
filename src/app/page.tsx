@@ -18,8 +18,16 @@ import {
 import type { FeedPost, ListingItem, UserProfile } from '@/types/zulora';
 
 export default function HomePage() {
-  const { user, profile, follows, globalSearch, setGlobalSearch, loginWithGoogle, showToast } =
-    useAuth();
+  const {
+    user,
+    profile,
+    connections,
+    follows,
+    globalSearch,
+    setGlobalSearch,
+    loginWithGoogle,
+    showToast,
+  } = useAuth();
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [publicProfiles, setPublicProfiles] = useState<UserProfile[]>([]);
   const [listings, setListings] = useState<ListingItem[]>([]);
@@ -27,18 +35,28 @@ export default function HomePage() {
   const [listingModalOpen, setListingModalOpen] = useState(false);
 
   useEffect(() => {
-    const u1 = subscribeToFeedPosts(setPosts);
-    const u2 = subscribeToListings(setListings, undefined, 12);
-    listPublicProfiles(24).then(setPublicProfiles).catch(() => null);
+    const reportError = (err: unknown) => showToast(formatFirebaseError(err), 'error');
+    const u1 = subscribeToFeedPosts(setPosts, reportError);
+    const u2 = subscribeToListings(setListings, reportError, 12);
+    listPublicProfiles(24).then(setPublicProfiles).catch(reportError);
     return () => {
       u1();
       u2();
     };
-  }, []);
+  }, [showToast]);
 
   const filteredPosts = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
     return posts.filter((post) => {
+      if (
+        post.visibility === 'connections' &&
+        post.authorUid !== user?.uid &&
+        !connections.accepted.some((connection) =>
+          connection.participants.includes(post.authorUid)
+        )
+      ) {
+        return false;
+      }
       if (feedFilter === 'following' && user?.uid) {
         const isMine = post.authorUid === user.uid;
         if (!isMine && !follows.followingIds.has(post.authorUid)) return false;
@@ -60,7 +78,7 @@ export default function HomePage() {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [posts, feedFilter, globalSearch, user?.uid, follows.followingIds]);
+  }, [posts, feedFilter, globalSearch, user?.uid, follows.followingIds, connections.accepted]);
 
   const discoveryPeople = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();

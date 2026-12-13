@@ -45,20 +45,37 @@ function ChatWorkspaceInner() {
   }, [chatThreads, activeThreadId]);
 
   useEffect(() => {
-    listPublicProfiles(40).then(setDirectory).catch(() => null);
-  }, []);
+    listPublicProfiles(40)
+      .then(setDirectory)
+      .catch((err) => showToast(formatFirebaseError(err), 'error'));
+  }, [showToast]);
 
   useEffect(() => {
     if (!activeThreadId || !user?.uid) {
       setMessages([]);
       return undefined;
     }
-    markChatThreadRead(activeThreadId, user.uid);
-    return subscribeToChatMessages(activeThreadId, (msgs) => {
-      setMessages(msgs);
-      setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
-    });
-  }, [activeThreadId, user?.uid]);
+    let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = subscribeToChatMessages(
+      activeThreadId,
+      (msgs) => {
+        setMessages(msgs);
+        if (scrollTimer) clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(
+          () => endRef.current?.scrollIntoView({ behavior: 'smooth' }),
+          60
+        );
+      },
+      (err) => showToast(formatFirebaseError(err), 'error')
+    );
+    markChatThreadRead(activeThreadId, user.uid).catch((err) =>
+      showToast(formatFirebaseError(err), 'error')
+    );
+    return () => {
+      if (scrollTimer) clearTimeout(scrollTimer);
+      unsubscribe();
+    };
+  }, [activeThreadId, user?.uid, showToast]);
 
   const activeThread = useMemo(
     () => chatThreads.find((t) => t.id === activeThreadId) || null,

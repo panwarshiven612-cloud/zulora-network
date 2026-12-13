@@ -5,10 +5,26 @@ import Link from 'next/link';
 import { Bell, CheckCheck } from 'lucide-react';
 import ProfileFrameAvatar from '@/components/ProfileFrameAvatar';
 import { useAuth } from '@/context/AuthContext';
-import { markAllNotificationsRead, markNotificationRead } from '@/lib/firebase';
+import {
+  formatFirebaseError,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '@/lib/firebase';
 
 export default function NotificationsPage() {
-  const { user, notifications, unreadNotificationsCount, loginWithGoogle } = useAuth();
+  const { user, notifications, unreadNotificationsCount, loginWithGoogle, showToast } = useAuth();
+
+  const handleMarkAllRead = async () => {
+    try {
+      await markAllNotificationsRead(notifications);
+    } catch (err) {
+      showToast(formatFirebaseError(err), 'error');
+    }
+  };
+
+  const handleMarkRead = (id: string) => {
+    markNotificationRead(id).catch((err) => showToast(formatFirebaseError(err), 'error'));
+  };
 
   if (!user) {
     return (
@@ -39,7 +55,7 @@ export default function NotificationsPage() {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => markAllNotificationsRead(notifications)}
+            onClick={handleMarkAllRead}
           >
             <CheckCheck size={15} /> Mark All Read ({unreadNotificationsCount})
           </button>
@@ -56,7 +72,7 @@ export default function NotificationsPage() {
             <Link
               key={n.id}
               href={n.linkHref || '/'}
-              onClick={() => !n.read && markNotificationRead(n.id)}
+              onClick={() => !n.read && handleMarkRead(n.id)}
               className="card row-between"
               style={{
                 textDecoration: 'none',

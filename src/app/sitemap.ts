@@ -29,12 +29,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   ];
 
   const publicProfiles = await fetchAllPublicProfilesServer(250);
-  const profileEntries: MetadataRoute.Sitemap = publicProfiles.map((p) => ({
-    url: getPublicProfileUrl(p.handle, origin),
-    lastModified: p.updatedAt ? new Date(String(p.updatedAt)) : now,
-    changeFrequency: 'weekly',
-    priority: 0.85,
-  }));
+  const profileEntries: MetadataRoute.Sitemap = publicProfiles.map((p) => {
+    const updatedAt = p.updatedAt ? new Date(String(p.updatedAt)) : now;
+    return {
+      url: getPublicProfileUrl(p.handle, origin),
+      lastModified: Number.isNaN(updatedAt.getTime()) ? now : updatedAt,
+      changeFrequency: 'weekly',
+      priority: 0.85,
+    };
+  });
 
   return [...staticEntries, ...profileEntries];
 }

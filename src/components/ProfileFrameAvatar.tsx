@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { getOptimizedCloudinaryUrl } from '@/lib/cloudinary';
 import type { ProfileFrameMode } from '@/types/zulora';
 
@@ -40,6 +40,7 @@ export default function ProfileFrameAvatar({
   size = 64,
   showBadge = true,
 }: ProfileFrameAvatarProps) {
+  const [failedSrc, setFailedSrc] = useState('');
   const initials = (name || 'Z')
     .split(/\s+/)
     .slice(0, 2)
@@ -63,7 +64,7 @@ export default function ProfileFrameAvatar({
       style={{ width: size + 8, height: size + 8 }}
     >
       <div className={`avatar-ring frame-${frameMode}`}>
-        {optimizedSrc ? (
+        {optimizedSrc && failedSrc !== optimizedSrc ? (
           <img
             src={optimizedSrc}
             alt={`${name} profile photo`}
@@ -71,6 +72,7 @@ export default function ProfileFrameAvatar({
             height={size}
             className="avatar-img"
             style={{ width: size, height: size }}
+            onError={() => setFailedSrc(optimizedSrc)}
           />
         ) : (
           <div

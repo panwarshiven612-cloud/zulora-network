@@ -20,6 +20,7 @@ import type {
   ConnectionRecord,
   FollowRecord,
   NotificationItem,
+  NotificationPreferences,
   UserProfile,
 } from '@/types/zulora';
 
@@ -60,6 +61,19 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const notificationPreferenceKey: Record<
+  NotificationItem['type'],
+  keyof NotificationPreferences
+> = {
+  connection_request: 'connections',
+  connection_accepted: 'connections',
+  follow: 'followers',
+  like: 'feedEngagement',
+  comment: 'feedEngagement',
+  listing_inquiry: 'messages',
+  message: 'messages',
+};
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -94,13 +108,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    consumeGoogleRedirectResult().catch(() => null);
+    const reportError = (err: unknown) => {
+      const message = formatFirebaseError(err);
+      setAuthError(message);
+      showToast(message, 'error');
+    };
+
+    consumeGoogleRedirectResult().catch(reportError);
 
     let unsubProfile: (() => void) | undefined;
     let unsubConnections: (() => void) | undefined;
     let unsubFollows: (() => void) | undefined;
     let unsubNotifs: (() => void) | undefined;
     let unsubChats: (() => void) | undefined;
+    let authGeneration = 0;
 
     const clearSubscriptions = () => {
       unsubProfile?.();
@@ -111,7 +132,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     const unsubAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      const generation = ++authGeneration;
       clearSubscriptions();
+      setAuthError('');
       setUser(firebaseUser);
 
       if (!firebaseUser) {
@@ -129,11 +152,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      setLoading(true);
       try {
         await ensureUserProfileOnLogin(firebaseUser);
       } catch (err) {
-        setAuthError(formatFirebaseError(err));
+        reportError(err);
       }
+      if (generation !== authGeneration) return;
 
       unsubProfile = subscribeToProfile(
         firebaseUser.uid,
@@ -142,22 +167,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setLoading(false);
         },
         (err) => {
-          setAuthError(formatFirebaseError(err));
+          reportError(err);
           setLoading(false);
         }
       );
 
-      unsubConnections = subscribeToConnections(firebaseUser.uid, setConnections);
-      unsubFollows = subscribeToFollows(firebaseUser.uid, setFollows);
-      unsubNotifs = subscribeToNotifications(firebaseUser.uid, setNotifications);
-      unsubChats = subscribeToChatThreads(firebaseUser.uid, setChatThreads);
-    });
+      unsubConnections = subscribeToConnections(firebaseUser.uid, setConnections, reportError);
+      unsubFollows = subscribeToFollows(firebaseUser.uid, setFollows, reportError);
+      unsubNotifs = subscribeToNotifications(firebaseUser.uid, setNotifications, reportError);
+      unsubChats = subscribeToChatThreads(firebaseUser.uid, setChatThreads, reportError);
+    }, reportError);
 
     return () => {
+      authGeneration += 1;
       clearSubscriptions();
       unsubAuth();
     };
-  }, []);
+  }, [showToast]);
 
   const loginWithGoogle = useCallback(async () => {
     setAuthError('');
@@ -172,13 +198,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     setAuthError('');
-    await signOutUser();
-    showToast('Signed out of Zulora Network.', 'info');
+    try {
+      await signOutUser();
+      showToast('Signed out of Zulora Network.', 'info');
+    } catch (err) {
+      const message = formatFirebaseError(err);
+      setAuthError(message);
+      showToast(message, 'error');
+    }
   }, [showToast]);
 
+  const visibleNotifications = useMemo(
+    () =>
+      notifications.filter(
+        (notification) =>
+          profile?.notificationPrefs?.[notificationPreferenceKey[notification.type]] ?? true
+      ),
+    [notifications, profile?.notificationPrefs]
+  );
+
   const unreadNotificationsCount = useMemo(
-    () => notifications.filter((n) => !n.read).length,
-    [notifications]
+    () => visibleNotifications.filter((n) => !n.read).length,
+    [visibleNotifications]
   );
 
   const unreadChatsCount = useMemo(
@@ -200,7 +241,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       connections,
       follows,
-      notifications,
+      notifications: visibleNotifications,
       unreadNotificationsCount,
       chatThreads,
       unreadChatsCount,
@@ -217,7 +258,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       connections,
       follows,
-      notifications,
+      visibleNotifications,
       unreadNotificationsCount,
       chatThreads,
       unreadChatsCount,

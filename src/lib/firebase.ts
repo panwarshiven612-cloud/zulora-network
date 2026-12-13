@@ -2,8 +2,6 @@ import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
-  browserLocalPersistence,
-  setPersistence,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -31,6 +29,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
@@ -65,10 +64,6 @@ export const firebaseConfig = {
 const app: FirebaseApp = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth: Auth = getAuth(app);
 export const db: Firestore = getFirestore(app);
-
-if (typeof window !== 'undefined') {
-  setPersistence(auth, browserLocalPersistence).catch(() => null);
-}
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -142,12 +137,8 @@ export async function signInWithGoogle(): Promise<{ redirected: boolean; user: U
 }
 
 export async function consumeGoogleRedirectResult(): Promise<User | null> {
-  try {
-    const res = await getRedirectResult(auth);
-    return res?.user || null;
-  } catch {
-    return null;
-  }
+  const res = await getRedirectResult(auth);
+  return res?.user || null;
 }
 
 export async function signOutUser(): Promise<void> {
@@ -496,8 +487,8 @@ export async function createNotification(input: {
       read: false,
       createdAt: serverTimestamp(),
     });
-  } catch {
-    // Non-blocking notification insert
+  } catch (err) {
+    console.error('A Zulora notification could not be saved.', err);
   }
 }
 
@@ -625,38 +616,46 @@ export async function toggleFollowUser(
 ): Promise<boolean> {
   if (!actor?.uid || !target?.uid || actor.uid === target.uid) return false;
   const ref = doc(db, 'follows', getFollowDocId(actor.uid, target.uid));
-  const snap = await getDoc(ref);
+  const nowFollowing = await runTransaction(db, async (tx) => {
+    const followSnap = await tx.get(ref);
+    if (followSnap.exists()) {
+      tx.delete(ref);
+      return false;
+    }
 
-  if (snap.exists()) {
-    await deleteDoc(ref);
-    await Promise.all([
-      updateDoc(doc(db, 'users', actor.uid), { followingCount: increment(-1) }),
-      updateDoc(doc(db, 'users', target.uid), { followersCount: increment(-1) }),
-    ]).catch(() => null);
-    return false;
+    tx.set(ref, {
+      followerUid: actor.uid,
+      targetUid: target.uid,
+      createdAt: serverTimestamp(),
+    });
+    return true;
+  });
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', actor.uid), {
+      followingCount: increment(nowFollowing ? 1 : -1),
+    });
+    batch.update(doc(db, 'users', target.uid), {
+      followersCount: increment(nowFollowing ? 1 : -1),
+    });
+    await batch.commit();
+  } catch (err) {
+    console.error('Follow state was saved, but profile counts could not be updated.', err);
   }
 
-  await setDoc(ref, {
-    followerUid: actor.uid,
-    targetUid: target.uid,
-    createdAt: serverTimestamp(),
-  });
+  if (nowFollowing) {
+    await createNotification({
+      recipientUid: target.uid,
+      actorProfile: actor,
+      type: 'follow',
+      title: `${actor.displayName} started following you`,
+      body: actor.headline || '',
+      linkHref: actor.handle ? `/u/${actor.handle}` : '/network',
+    });
+  }
 
-  await Promise.all([
-    updateDoc(doc(db, 'users', actor.uid), { followingCount: increment(1) }),
-    updateDoc(doc(db, 'users', target.uid), { followersCount: increment(1) }),
-  ]).catch(() => null);
-
-  await createNotification({
-    recipientUid: target.uid,
-    actorProfile: actor,
-    type: 'follow',
-    title: `${actor.displayName} started following you`,
-    body: actor.headline || '',
-    linkHref: actor.handle ? `/u/${actor.handle}` : '/network',
-  });
-
-  return true;
+  return nowFollowing;
 }
 
 export async function sendConnectionRequest(
@@ -668,28 +667,42 @@ export async function sendConnectionRequest(
     throw new Error('Invalid connection target.');
   }
 
-  if (target.privacy?.whoCanConnect === 'followers') {
-    const followSnap = await getDoc(doc(db, 'follows', getFollowDocId(actor.uid, target.uid)));
-    if (!followSnap.exists()) {
-      throw new Error(`@${target.handle} only accepts connection requests from followers.`);
-    }
-  }
-
   const pairId = getConnectionPairId(actor.uid, target.uid);
   const connRef = doc(db, 'connections', pairId);
-  const existing = await getDoc(connRef);
-  if (existing.exists() && existing.data()?.status === 'accepted') {
-    throw new Error('You are already connected.');
-  }
+  await runTransaction(db, async (tx) => {
+    const existing = await tx.get(connRef);
+    if (target.privacy?.whoCanConnect === 'followers') {
+      const followSnap = await tx.get(
+        doc(db, 'follows', getFollowDocId(actor.uid, target.uid))
+      );
+      if (!followSnap.exists()) {
+        throw new Error(`@${target.handle} only accepts connection requests from followers.`);
+      }
+    }
 
-  await setDoc(connRef, {
-    participants: [actor.uid, target.uid].sort(),
-    requesterUid: actor.uid,
-    recipientUid: target.uid,
-    status: 'pending',
-    note: note.trim().slice(0, 220),
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
+    if (existing.exists()) {
+      const data = existing.data();
+      if (data.status === 'accepted') {
+        throw new Error('You are already connected.');
+      }
+      if (data.status === 'pending') {
+        throw new Error(
+          data.requesterUid === actor.uid
+            ? 'A connection request is already pending.'
+            : `@${target.handle} has already invited you. Accept or ignore that request instead.`
+        );
+      }
+    }
+
+    tx.set(connRef, {
+      participants: [actor.uid, target.uid].sort(),
+      requesterUid: actor.uid,
+      recipientUid: target.uid,
+      status: 'pending',
+      note: note.trim().slice(0, 220),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   });
 
   await createNotification({
@@ -708,13 +721,33 @@ export async function respondToConnectionRequest(
   decision: 'accepted' | 'ignored'
 ): Promise<void> {
   const ref = doc(db, 'connections', connection.id);
-  await updateDoc(ref, { status: decision, updatedAt: serverTimestamp() });
+  await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) throw new Error('This connection invitation no longer exists.');
+    const data = snapshot.data();
+    if (data.recipientUid !== currentProfile.uid) {
+      throw new Error('Only the recipient can respond to this invitation.');
+    }
+    if (data.status !== 'pending') {
+      throw new Error('This connection invitation has already been handled.');
+    }
+
+    tx.update(ref, { status: decision, updatedAt: serverTimestamp() });
+  });
 
   if (decision === 'accepted') {
-    await Promise.all([
-      updateDoc(doc(db, 'users', connection.requesterUid), { connectionsCount: increment(1) }),
-      updateDoc(doc(db, 'users', connection.recipientUid), { connectionsCount: increment(1) }),
-    ]).catch(() => null);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', connection.requesterUid), {
+        connectionsCount: increment(1),
+      });
+      batch.update(doc(db, 'users', connection.recipientUid), {
+        connectionsCount: increment(1),
+      });
+      await batch.commit();
+    } catch (err) {
+      console.error('Connection was accepted, but profile counts could not be updated.', err);
+    }
 
     await createNotification({
       recipientUid: connection.requesterUid,
@@ -727,13 +760,34 @@ export async function respondToConnectionRequest(
   }
 }
 
-export async function removeConnection(uidA: string, uidB: string, wasAccepted = true): Promise<void> {
-  await deleteDoc(doc(db, 'connections', getConnectionPairId(uidA, uidB)));
+export async function removeConnection(uidA: string, uidB: string): Promise<void> {
+  const ref = doc(db, 'connections', getConnectionPairId(uidA, uidB));
+  const wasAccepted = await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(ref);
+    if (!snapshot.exists()) return false;
+
+    const data = snapshot.data();
+    if (
+      !Array.isArray(data.participants) ||
+      !data.participants.includes(uidA) ||
+      !data.participants.includes(uidB)
+    ) {
+      throw new Error('This connection does not belong to both users.');
+    }
+
+    tx.delete(ref);
+    return data.status === 'accepted';
+  });
+
   if (wasAccepted) {
-    await Promise.all([
-      updateDoc(doc(db, 'users', uidA), { connectionsCount: increment(-1) }),
-      updateDoc(doc(db, 'users', uidB), { connectionsCount: increment(-1) }),
-    ]).catch(() => null);
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'users', uidA), { connectionsCount: increment(-1) });
+      batch.update(doc(db, 'users', uidB), { connectionsCount: increment(-1) });
+      await batch.commit();
+    } catch (err) {
+      console.error('Connection was removed, but profile counts could not be updated.', err);
+    }
   }
 }
 
@@ -792,43 +846,50 @@ export async function createFeedPost(
 }
 
 export async function toggleLikeFeedPost(post: FeedPost, actor: UserProfile): Promise<void> {
-  const liked = (post.likes || []).includes(actor.uid);
   const postRef = doc(db, 'posts', post.id);
-  if (liked) {
-    await updateDoc(postRef, {
-      likes: arrayRemove(actor.uid),
-      likesCount: increment(-1),
+  const nowLiked = await runTransaction(db, async (tx) => {
+    const snapshot = await tx.get(postRef);
+    if (!snapshot.exists()) throw new Error('This post is no longer available.');
+    const data = snapshot.data();
+    const likes = Array.isArray(data.likes) ? (data.likes as string[]) : [];
+    const wasLiked = likes.includes(actor.uid);
+    const currentCount = Number(data.likesCount) || 0;
+    tx.update(postRef, {
+      likes: wasLiked ? arrayRemove(actor.uid) : arrayUnion(actor.uid),
+      likesCount: Math.max(0, currentCount + (wasLiked ? -1 : 1)),
     });
-  } else {
-    await updateDoc(postRef, {
-      likes: arrayUnion(actor.uid),
-      likesCount: increment(1),
+    return !wasLiked;
+  });
+
+  if (nowLiked && post.authorUid !== actor.uid) {
+    await createNotification({
+      recipientUid: post.authorUid,
+      actorProfile: actor,
+      type: 'like',
+      title: `${actor.displayName} liked your post`,
+      body: post.text.slice(0, 90),
+      linkHref: '/',
     });
-    if (post.authorUid !== actor.uid) {
-      await createNotification({
-        recipientUid: post.authorUid,
-        actorProfile: actor,
-        type: 'like',
-        title: `${actor.displayName} liked your post`,
-        body: post.text.slice(0, 90),
-        linkHref: '/',
-      });
-    }
   }
 }
 
 export function subscribeToPostComments(
   postId: string,
-  callback: (comments: PostComment[]) => void
+  callback: (comments: PostComment[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'posts', postId, 'comments'),
     orderBy('createdAt', 'asc'),
     limit(100)
   );
-  return onSnapshot(q, (snap) => {
-    callback(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PostComment, 'id'>) })));
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      callback(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<PostComment, 'id'>) })));
+    },
+    (err) => onError?.(err)
+  );
 }
 
 export async function addPostComment(
@@ -838,7 +899,9 @@ export async function addPostComment(
 ): Promise<void> {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('Comment cannot be empty.');
-  await addDoc(collection(db, 'posts', post.id, 'comments'), {
+  const batch = writeBatch(db);
+  const commentRef = doc(collection(db, 'posts', post.id, 'comments'));
+  batch.set(commentRef, {
     authorUid: actor.uid,
     authorName: actor.displayName || 'Zulora Member',
     authorHandle: actor.handle,
@@ -846,7 +909,8 @@ export async function addPostComment(
     text: trimmed,
     createdAt: serverTimestamp(),
   });
-  await updateDoc(doc(db, 'posts', post.id), { commentsCount: increment(1) });
+  batch.update(doc(db, 'posts', post.id), { commentsCount: increment(1) });
+  await batch.commit();
 
   if (post.authorUid !== actor.uid) {
     await createNotification({
@@ -1032,7 +1096,7 @@ export async function getOrCreateChatThread(
     await updateDoc(ref, {
       [`participantMeta.${current.uid}`]: participantMeta[current.uid],
       [`participantMeta.${target.uid}`]: participantMeta[target.uid],
-    }).catch(() => null);
+    });
   }
 
   return {
@@ -1047,16 +1111,21 @@ export async function getOrCreateChatThread(
 
 export function subscribeToChatMessages(
   chatId: string,
-  callback: (messages: ChatMessage[]) => void
+  callback: (messages: ChatMessage[]) => void,
+  onError?: (err: unknown) => void
 ): Unsubscribe {
   const q = query(
     collection(db, 'chats', chatId, 'messages'),
     orderBy('createdAt', 'asc'),
     limit(200)
   );
-  return onSnapshot(q, (snap) => {
-    callback(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) })));
-  });
+  return onSnapshot(
+    q,
+    (snap) => {
+      callback(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChatMessage, 'id'>) })));
+    },
+    (err) => onError?.(err)
+  );
 }
 
 export async function sendChatMessage(
@@ -1072,7 +1141,9 @@ export async function sendChatMessage(
   const trimmed = input.text.trim();
   if (!trimmed && !input.mediaUrl && !input.listingRef) return;
 
-  await addDoc(collection(db, 'chats', chatId, 'messages'), {
+  const batch = writeBatch(db);
+  const messageRef = doc(collection(db, 'chats', chatId, 'messages'));
+  batch.set(messageRef, {
     senderUid: sender.uid,
     text: trimmed,
     listingRef: input.listingRef || null,
@@ -1084,12 +1155,13 @@ export async function sendChatMessage(
     trimmed ||
     (input.listingRef ? `Shared listing: ${input.listingRef.title}` : 'Shared media attachment');
 
-  await updateDoc(doc(db, 'chats', chatId), {
+  batch.update(doc(db, 'chats', chatId), {
     lastMessage: preview.slice(0, 140),
     lastMessageAt: serverTimestamp(),
     lastSenderUid: sender.uid,
     unreadBy: recipientUid ? [recipientUid] : [],
   });
+  await batch.commit();
 
   if (recipientUid) {
     await createNotification({
@@ -1108,5 +1180,5 @@ export async function sendChatMessage(
 export async function markChatThreadRead(chatId: string, uid: string): Promise<void> {
   await updateDoc(doc(db, 'chats', chatId), {
     unreadBy: arrayRemove(uid),
-  }).catch(() => null);
+  });
 }
